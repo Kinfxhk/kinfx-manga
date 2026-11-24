@@ -1,0 +1,181 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000050000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B20000060000000000000001 /* Assets.xcassets */; };
+		B10000010000000000000001 /* MangaModelsAndStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* MangaModelsAndStore.swift */; };
+		B10000020000000000000001 /* LibraryAndExploreViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* LibraryAndExploreViews.swift */; };
+		B10000030000000000000001 /* ReaderAndCookieViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000030000000000000001 /* ReaderAndCookieViews.swift */; };
+		B10000040000000000000001 /* KinFxMangaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* KinFxMangaApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B20000060000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = KinFxManga/Assets.xcassets; sourceTree = "<group>"; };
+		B20000010000000000000001 /* MangaModelsAndStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KinFxManga/MangaModelsAndStore.swift; sourceTree = "<group>"; };
+		B20000020000000000000001 /* LibraryAndExploreViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KinFxManga/LibraryAndExploreViews.swift; sourceTree = "<group>"; };
+		B20000030000000000000001 /* ReaderAndCookieViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KinFxManga/ReaderAndCookieViews.swift; sourceTree = "<group>"; };
+		B20000040000000000000001 /* KinFxMangaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KinFxManga/KinFxMangaApp.swift; sourceTree = "<group>"; };
+		B20000050000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = KinFxManga/Info.plist; sourceTree = "<group>"; };
+		B30000020000000000000000 /* KinFxManga.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KinFxManga.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		B60000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				B20000010000000000000001 /* MangaModelsAndStore.swift */,
+				B20000020000000000000001 /* LibraryAndExploreViews.swift */,
+				B20000030000000000000001 /* ReaderAndCookieViews.swift */,
+				B20000040000000000000001 /* KinFxMangaApp.swift */,
+				B20000050000000000000001 /* Info.plist */,
+				B30000020000000000000000 /* KinFxManga.app */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B30000010000000000000001 /* KinFxManga */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B70000010000000000000001 /* Build configuration list for PBXNativeTarget "KinFxManga" */;
+			buildPhases = (
+				B80000010000000000000001 /* Sources */,
+				B80000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = KinFxManga;
+			productName = KinFxManga;
+			productReference = B30000020000000000000000 /* KinFxManga.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					B30000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						DevelopmentTeam = ;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = B70000000000000000000001 /* Build configuration list for PBXProject "KinFxManga" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hant";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hant",
+				Base,
+			);
+			mainGroup = B60000010000000000000001;
+			productRefGroup = B60000010000000000000001;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B30000010000000000000001 /* KinFxManga */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B80000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000010000000000000001 /* MangaModelsAndStore.swift in Sources */,
+				B10000020000000000000001 /* LibraryAndExploreViews.swift in Sources */,
+				B10000030000000000000001 /* ReaderAndCookieViews.swift in Sources */,
+				B10000040000000000000001 /* KinFxMangaApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B80000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000050000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		BA0000010000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEVELOPMENT_TEAM = ;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BA0000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = ;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = KinFxManga/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.kinfxmanga;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B70000000000000000000001 /* Build configuration list for PBXProject "KinFxManga" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA0000010000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B70000010000000000000001 /* Build configuration list for PBXNativeTarget "KinFxManga" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B00000010000000000000001 /* Project object */;
+}

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "exportedAt": "2026-11-25T00:00:00Z",
+  "folders": [
+    "重點收藏",
+    "追緊連載",
+    "奇幻・冒險",
+    "科幻・懸疑",
+    "戀愛・校園",
+    "輕鬆・日常",
+    "已完結經典"
+  ],
+  "customSources": [
+    {
+      "id": "open_comics_demo",
+      "name": "Open Comics Demo",
+      "badge": "示範源",
+      "adult": false,
+      "domain": "https://example.org",
+      "list_url": "https://example.org/comics?page={page}",
+      "search_url": "https://example.org/search?q={q}&page={page}",
+      "card_regex": "href=\"/comic/([^/\"]+)\"[^>]*>.*?<img[^>]+src=\"([^\"]+)\"[^>]*alt=\"([^\"]+)\"",
+      "categories": [
+        { "id": "latest", "title": "最新更新" },
+        { "id": "popular", "title": "熱門人氣" }
+      ]
+    }
+  ],
+  "bookmarks": []
+}
