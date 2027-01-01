@@ -150,6 +150,24 @@ struct MangaChapter: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct MangaSpreadLayout {
+    let pageCount: Int
+    let firstPageSolo: Bool
+
+    var count: Int {
+        guard pageCount > 0 else { return 0 }
+        return spread(for: pageCount - 1) + 1
+    }
+
+    func spread(for page: Int) -> Int {
+        (page + (firstPageSolo ? 1 : 0)) / 2
+    }
+
+    func firstPage(in spread: Int) -> Int {
+        max(0, spread * 2 - (firstPageSolo ? 1 : 0))
+    }
+}
+
 struct MangaDetail: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var source: String
