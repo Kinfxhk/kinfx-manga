@@ -12,6 +12,7 @@ Users can:
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import html as htmlmod
 import io
@@ -267,6 +268,18 @@ def api_get_library():
     return {"ok": True, **_load_library()}
 
 
+def _read_time(bookmark: dict) -> float:
+    value = bookmark.get("lastReadAt")
+    if isinstance(value, (float, int)):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return -math.inf
+
+
 @app.post("/manga/api/library/sync")
 def api_sync_library(body: dict = Body(...)):
     with _LOCK:
@@ -283,10 +296,18 @@ def api_sync_library(body: dict = Body(...)):
                 by_key[k] = cb
             else:
                 srv = by_key[k]
-                srv_cp = dict(srv.get("chapterProgress") or {})
-                for ch_k, ch_p in (cb.get("chapterProgress") or {}).items():
-                    srv_cp[ch_k] = max(int(srv_cp.get(ch_k) or 0), int(ch_p or 0))
-                srv["chapterProgress"] = srv_cp
+                # A reader can deliberately move backwards. Keep the latest resume position.
+                srv_cp = srv.get("chapterProgress") or {}
+                client_cp = cb.get("chapterProgress") or {}
+                if _read_time(cb) > _read_time(srv):
+                    for field in ("lastReadAt", "lastChapterID", "lastChapterTitle", "lastPageIndex", "totalPages"):
+                        if field in cb:
+                            srv[field] = cb[field]
+                    if it.get("subtitle"):
+                        srv["item"]["subtitle"] = it["subtitle"]
+                    srv["chapterProgress"] = {**srv_cp, **client_cp}
+                else:
+                    srv["chapterProgress"] = {**client_cp, **srv_cp}
         lib["bookmarks"] = list(by_key.values())
         _save_library(lib)
     return {"ok": True, **lib}

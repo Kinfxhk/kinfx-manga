@@ -46,44 +46,6 @@ enum MangaReadingMode: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-// MARK: - Offline paths
-// Folder layout matches MangaDownloadManager: Documents/MangaDownloads/<source>_<comicID>_<chapterID>/
-
-@MainActor
-enum MangaOfflinePaths {
-    static func folder(source: String, comicID: String, chapterID: String) -> URL {
-        MangaPaths.downloadsDirectory.appendingPathComponent(
-            MangaDownloadManager.folderName(source: source, comicID: comicID, chapterID: chapterID),
-            isDirectory: true
-        )
-    }
-
-    static func pageURLs(for item: DownloadedChapter) -> [URL] {
-        let directory = folder(source: item.source, comicID: item.comicID, chapterID: item.chapterID)
-        let named = item.pageFileNames.map { resolve(name: $0, in: directory) }
-        let existing = named.filter { FileManager.default.fileExists(atPath: $0.path) }
-        if !existing.isEmpty { return existing }
-        return scannedImages(in: directory) ?? named
-    }
-
-    private static func resolve(name: String, in directory: URL) -> URL {
-        if name.hasPrefix("file://"), let url = URL(string: name) { return url }
-        if name.hasPrefix("/") { return URL(fileURLWithPath: name) }
-        return directory.appendingPathComponent(name)
-    }
-
-    private static func scannedImages(in directory: URL) -> [URL]? {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return nil }
-        let images = urls.filter {
-            ["jpg", "jpeg", "png", "webp", "gif", "avif"].contains($0.pathExtension.lowercased())
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        return images.isEmpty ? nil : images
-    }
-}
-
 // MARK: - Webtoon layout settings
 // Persistent keys: kinfx.manga.webtoonSizingMode, kinfx.manga.webtoonWidthRatio,
 // kinfx.manga.webtoonPageGap, kinfx.manga.readerDim
@@ -151,7 +113,8 @@ final class MangaImageMemoryCache: @unchecked Sendable {
     }
 
     func store(_ image: UIImage, for url: URL) {
-        let cost = Int(image.size.width * image.size.height * 4)
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.size.height * 4)
         cache.setObject(image, forKey: url as NSURL, cost: max(1, cost))
     }
 
@@ -164,6 +127,9 @@ final class MangaImageMemoryCache: @unchecked Sendable {
                 return existing
             }
             let created = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                // Only the producer may remove its entry. A late waiter could remove a retry.
+                defer { self.lock.withLock { self.inFlight[url] = nil } }
+                if let cached = self.image(for: url) { return cached }
                 do {
                     let data: Data
                     if url.isFileURL {
@@ -179,7 +145,7 @@ final class MangaImageMemoryCache: @unchecked Sendable {
                     }
                     guard let img = UIImage(data: data) else { return nil }
                     let prepared = img.preparingForDisplay() ?? img
-                    MangaImageMemoryCache.shared.store(prepared, for: url)
+                    self.store(prepared, for: url)
                     return prepared
                 } catch {
                     return nil
@@ -188,11 +154,7 @@ final class MangaImageMemoryCache: @unchecked Sendable {
             inFlight[url] = created
             return created
         }
-        let result = await task.value
-        lock.withLock {
-            inFlight.removeValue(forKey: url)
-        }
-        guard let decoded = result else {
+        guard let decoded = await task.value else {
             throw URLError(.cannotDecodeContentData)
         }
         return decoded
@@ -279,10 +241,8 @@ struct ZoomableMangaPage: View {
         .onChange(of: url) { _, _ in
             resetZoom()
         }
-        .onChange(of: loadEnabled) { _, enabled in
-            if enabled, image == nil {
-                Task { await loadImage() }
-            }
+        .onDisappear {
+            pendingTap?.cancel()
         }
         .onChange(of: scale) { _, newValue in
             onScaleChange?(newValue)
@@ -558,7 +518,11 @@ struct ZoomableMangaPage: View {
     }
 
     private func loadImage() async {
+        guard !Task.isCancelled else { return }
         guard loadEnabled else {
+            image = nil
+            failed = false
+            loading = false
             return
         }
         guard let url else {
@@ -573,6 +537,7 @@ struct ZoomableMangaPage: View {
             loading = false
             return
         }
+        image = nil
         loading = true
         failed = false
         do {
@@ -994,9 +959,6 @@ struct ProMangaReaderView: View {
             spreadLeftScale = 1
             spreadRightScale = 1
             keyboardArmed = true
-            if mode == .twoPageSpreadRTL, pageIndex % 2 != 0 {
-                pageIndex -= pageIndex % 2
-            }
         }
         .onChange(of: showInspector) { _, shown in
             if !shown { keyboardArmed = true }
@@ -1009,6 +971,10 @@ struct ProMangaReaderView: View {
             }
         }
         .onDisappear {
+            autoPlayTask?.cancel()
+            autoPlayTask = nil
+            autoPlayActive = false
+            cancelPendingNav()
             saveProgress()
         }
         .sensoryFeedback(.selection, trigger: pageIndex)
@@ -1092,36 +1058,17 @@ struct ProMangaReaderView: View {
         )
     }
 
-    private var spreadCount: Int {
-        guard !pages.isEmpty else { return 0 }
-        if spreadFirstPageSolo {
-            return 1 + max(0, (pages.count) / 2)
-        }
-        return max(0, (pages.count + 1) / 2)
+    private var spreads: MangaSpreadLayout {
+        MangaSpreadLayout(pageCount: pages.count, firstPageSolo: spreadFirstPageSolo)
     }
 
     private var spreadSelection: Binding<Int> {
         Binding(
-            get: {
-                guard spreadCount > 0 else { return 0 }
-                if spreadFirstPageSolo {
-                    if pageIndex == 0 { return 0 }
-                    return min((pageIndex + 1) / 2, spreadCount - 1)
-                }
-                return min(pageIndex / 2, spreadCount - 1)
-            },
+            get: { spreads.spread(for: pageIndex) },
             set: { newValue in
-                guard spreadCount > 0 else { return }
-                let spread = min(max(newValue, 0), spreadCount - 1)
-                let next: Int
-                if spreadFirstPageSolo {
-                    next = spread == 0 ? 0 : min(spread * 2 - 1, max(pages.count - 1, 0))
-                } else {
-                    next = min(spread * 2, max(pages.count - 1, 0))
-                }
-                if next != pageIndex {
-                    pageIndex = next
-                }
+                guard (0..<spreads.count).contains(newValue),
+                      newValue != spreads.spread(for: pageIndex) else { return }
+                pageIndex = spreads.firstPage(in: newValue)
             }
         )
     }
@@ -1132,7 +1079,7 @@ struct ProMangaReaderView: View {
             Color.black
         } else {
             TabView(selection: spreadSelection) {
-                ForEach(0..<spreadCount, id: \.self) { spread in
+                ForEach(0..<spreads.count, id: \.self) { spread in
                     spreadSlot(spread: spread)
                         .tag(spread)
                         .environment(\.layoutDirection, .leftToRight)
@@ -1150,8 +1097,7 @@ struct ProMangaReaderView: View {
         if spreadFirstPageSolo && spread == 0 {
             spreadPage(index: 0, layout: .paged, scale: $spreadRightScale)
         } else {
-            let start = spreadFirstPageSolo ? (spread * 2 - 1) : (spread * 2)
-            spreadPair(start: start)
+            spreadPair(start: spreads.firstPage(in: spread))
         }
     }
 
@@ -1383,10 +1329,6 @@ struct ProMangaReaderView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(MangaReaderPalette.stroke).frame(height: 1)
         }
-        .onDisappear {
-            autoPlayTask?.cancel()
-            autoPlayActive = false
-        }
     }
 
     private var aiTranslateButton: some View {
@@ -1601,9 +1543,10 @@ struct ProMangaReaderView: View {
     private var pageLabel: String {
         guard !pages.isEmpty else { return "0 / 0" }
         if mode == .twoPageSpreadRTL {
-            let start = pageIndex - (pageIndex % 2)
+            let spread = spreads.spread(for: pageIndex)
+            let start = spreads.firstPage(in: spread)
             let right = start + 1
-            if pages.indices.contains(start + 1) {
+            if pages.indices.contains(start + 1), spreads.spread(for: start + 1) == spread {
                 return "\(right)-\(start + 2) / \(pages.count)"
             }
             return "\(right) / \(pages.count)"
@@ -1621,11 +1564,7 @@ struct ProMangaReaderView: View {
             get: { Double(min(pageIndex, max(pages.count - 1, 0))) },
             set: { newValue in
                 guard pages.count > 1 else { return }
-                var index = Int(newValue.rounded())
-                if mode == .twoPageSpreadRTL {
-                    index -= index % 2
-                }
-                index = min(max(index, 0), pages.count - 1)
+                let index = min(max(Int(newValue.rounded()), 0), pages.count - 1)
                 if index != pageIndex {
                     pageIndex = index
                     sliderScrollToken += 1
@@ -1696,34 +1635,33 @@ struct ProMangaReaderView: View {
     }
 
     private func advance() {
-        let step = mode == .twoPageSpreadRTL ? 2 : 1
-        let next = pageIndex + step
-        if next < pages.count {
-            withAnimation(.smooth(duration: 0.28)) {
-                pageIndex = next
-            }
-        } else {
-            goToChapter(currentChapterIndex + 1, atEnd: false)
-        }
+        turnPage(by: 1)
     }
 
     private func retreat() {
-        let step = mode == .twoPageSpreadRTL ? 2 : 1
-        let next = pageIndex - step
-        if next >= 0 {
+        turnPage(by: -1)
+    }
+
+    private func turnPage(by direction: Int) {
+        guard !pages.isEmpty else { return }
+        let selection = mode == .twoPageSpreadRTL ? spreadSelection : safePageSelection
+        let count = mode == .twoPageSpreadRTL ? spreads.count : pages.count
+        let next = selection.wrappedValue + direction
+        if (0..<count).contains(next) {
             withAnimation(.smooth(duration: 0.28)) {
-                pageIndex = next
+                selection.wrappedValue = next
             }
         } else {
-            goToChapter(currentChapterIndex - 1, atEnd: true)
+            goToChapter(currentChapterIndex + direction, atEnd: direction < 0)
         }
     }
 
     private func scrollWebtoon(direction: Int) {
+        guard !pages.isEmpty, webtoonContainerHeight > 0, webtoonContentHeight > 0 else { return }
         let step = fitHeightStep
         let current = webtoonPosition.point?.y ?? webtoonOffsetY
         let limit = max(0, webtoonContentHeight - max(webtoonContainerHeight, viewport.height))
-        if direction > 0, limit > 0, current >= limit - 24 {
+        if direction > 0, current >= limit - 24 {
             goToChapter(currentChapterIndex + 1, atEnd: false)
             return
         }
@@ -1731,7 +1669,7 @@ struct ProMangaReaderView: View {
             goToChapter(currentChapterIndex - 1, atEnd: true)
             return
         }
-        let target = min(max(0, current + CGFloat(direction) * step), limit > 0 ? limit : current + step)
+        let target = min(max(0, current + CGFloat(direction) * step), limit)
         withAnimation(.smooth(duration: 0.32)) {
             webtoonPosition.scrollTo(y: target)
         }
@@ -1781,6 +1719,8 @@ struct ProMangaReaderView: View {
         pages = []
         pageIndex = 0
         singleScale = 1
+        spreadLeftScale = 1
+        spreadRightScale = 1
         dismissArmed = false
         dismissDrag = 0
         currentChapterIndex = index
@@ -1788,6 +1728,8 @@ struct ProMangaReaderView: View {
     }
 
     private func loadCurrentChapter() async {
+        guard !Task.isCancelled else { return }
+        let requestID = taskID
         guard let chapter = currentChapter else {
             errorMessage = "沒有可閱讀的章節"
             pages = []
@@ -1795,7 +1737,7 @@ struct ProMangaReaderView: View {
         }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled, requestID == taskID { isLoading = false } }
 
         if let local = downloadManager.localPageURLs(
             source: comic.source,
@@ -1812,10 +1754,8 @@ struct ProMangaReaderView: View {
         }
 
         do {
-            await MangaAPIClient.shared.discover()
-            let remote = try await MangaAPIClient.shared.fetchPages(source: comic.source, chapterID: chapter.id)
-            if Task.isCancelled { return }
-            let urls = remote.compactMap(resolvePageURL)
+            let urls = try await MangaAPIClient.shared.fetchPages(source: comic.source, chapterID: chapter.id)
+            guard !Task.isCancelled, requestID == taskID else { return }
             if urls.isEmpty {
                 errorMessage = "這一話沒有頁面"
                 pages = []
@@ -1823,7 +1763,7 @@ struct ProMangaReaderView: View {
             }
             apply(pages: urls, offline: false, chapter: chapter)
         } catch {
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, requestID == taskID else { return }
             errorMessage = error.localizedDescription
             pages = []
         }
@@ -1851,8 +1791,7 @@ struct ProMangaReaderView: View {
         } else {
             start = 0
         }
-        let snapped = mode == .twoPageSpreadRTL ? start - (start % 2) : start
-        pageIndex = min(max(snapped, 0), max(loaded.count - 1, 0))
+        pageIndex = start
         saveProgress(chapter: chapter, index: pageIndex, total: loaded.count)
         warmupAdjacent()
         sliderScrollToken += 1
@@ -1873,22 +1812,6 @@ struct ProMangaReaderView: View {
             return URL(string: str + "\(sep)translate=1") ?? base
         }
         return base
-    }
-
-    private func resolvePageURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("file://") { return URL(string: trimmed) }
-        if trimmed.hasPrefix("/") && !trimmed.hasPrefix("/manga/") {
-            return URL(fileURLWithPath: trimmed)
-        }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return URL(string: trimmed)
-        }
-        if let resolved = MangaAPIClient.shared.fullURL(for: trimmed) {
-            return resolved
-        }
-        return URL(string: trimmed)
     }
 
     private func warmupAdjacent() {
@@ -2079,11 +2002,6 @@ struct MangaDownloadsZoneView: View {
                     language: nil
                 ),
                 chapter: MangaChapter(id: route.download.chapterID, title: route.download.chapterTitle),
-                initialPages: manager.localPageURLs(
-                    source: route.download.source,
-                    comicID: route.download.comicID,
-                    chapterID: route.download.chapterID
-                ) ?? MangaOfflinePaths.pageURLs(for: route.download),
                 initialPageIndex: 0
             )
         }
@@ -2182,13 +2100,8 @@ struct MangaDownloadsZoneView: View {
             return first
         }
         guard let raw = item.coverPath, !raw.isEmpty else { return nil }
-        if raw.hasPrefix("file://") { return URL(string: raw) }
-        if raw.hasPrefix("/") { return URL(fileURLWithPath: raw) }
-        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return URL(string: raw) }
-        let nested = MangaOfflinePaths.folder(source: item.source, comicID: item.comicID, chapterID: item.chapterID)
-            .appendingPathComponent(raw)
-        if FileManager.default.fileExists(atPath: nested.path) { return nested }
-        return MangaAPIClient.shared.fullURL(for: raw)
+        guard raw.hasPrefix("http://") || raw.hasPrefix("https://") else { return nil }
+        return URL(string: raw)
     }
 }
 

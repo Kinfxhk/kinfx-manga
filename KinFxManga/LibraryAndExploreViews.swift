@@ -168,17 +168,26 @@ struct MangaSheetItem: Identifiable, Hashable {
     var id: String { item.compositeID }
 }
 
-/// Reader contract lives in `ReaderAndCookieViews.swift`:
-/// `ProMangaReaderView(comic: MangaItem, chapter: MangaChapter, initialPages: [URL])`.
-/// `initialPages` are file URLs when the chapter is downloaded, otherwise proxied http URLs.
 struct MangaReaderLaunch: Identifiable {
     let id = UUID()
     var comic: MangaItem
     var chapter: MangaChapter
     var chapters: [MangaChapter] = []
-    var currentChapterIndex: Int = 0
     var initialPageIndex: Int = 0
     var initialPages: [URL]
+
+    @MainActor
+    var reader: ProMangaReaderView {
+        // A saved chapter can still be available offline after it leaves the catalog.
+        let index = chapters.firstIndex { $0.id == chapter.id }
+        return ProMangaReaderView(
+            comic: comic,
+            chapters: index == nil ? [chapter] : chapters,
+            currentChapterIndex: index ?? 0,
+            initialPageIndex: initialPageIndex,
+            seededPages: initialPages
+        )
+    }
 }
 
 enum MangaPageResolver {
@@ -191,8 +200,7 @@ enum MangaPageResolver {
         ), !local.isEmpty {
             return local
         }
-        let relative = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
-        let urls = relative.compactMap { MangaAPIClient.shared.fullURL(for: $0) }
+        let urls = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
         guard !urls.isEmpty else { throw MangaAPIError.emptyPages }
         return urls
     }
@@ -681,13 +689,7 @@ struct MangaBookshelfView: View {
                 MangaDetailSheet(item: selection.item)
             }
             .fullScreenCover(item: $launch) { launch in
-                ProMangaReaderView(
-                    comic: launch.comic,
-                    chapters: launch.chapters.isEmpty ? [launch.chapter] : launch.chapters,
-                    currentChapterIndex: launch.currentChapterIndex,
-                    initialPageIndex: launch.initialPageIndex,
-                    seededPages: launch.initialPages
-                )
+                launch.reader
             }
             .alert("新增分類", isPresented: $showingNewFolder) {
                 TextField("分類名稱", text: $newFolderName)
@@ -1028,26 +1030,19 @@ struct MangaBookshelfView: View {
             let fetchedDetail = try? await api.fetchDetail(source: bookmark.item.source, id: bookmark.item.id)
             let allChapters = fetchedDetail?.chapters ?? []
             let chapter: MangaChapter
-            var chIdx = 0
             if let id = bookmark.lastChapterID {
-                if let idx = allChapters.firstIndex(where: { $0.id == id }) {
-                    chapter = allChapters[idx]
-                    chIdx = idx
-                } else {
-                    chapter = MangaChapter(id: id, title: bookmark.lastChapterTitle ?? "續讀")
-                }
+                chapter = allChapters.first { $0.id == id }
+                    ?? MangaChapter(id: id, title: bookmark.lastChapterTitle ?? "續讀")
             } else {
                 guard let first = allChapters.first else { throw MangaAPIError.emptyPages }
                 chapter = first
-                chIdx = 0
             }
             let pages = try await MangaPageResolver.urls(for: bookmark.item, chapter: chapter)
             launch = MangaReaderLaunch(
                 comic: bookmark.item,
                 chapter: chapter,
-                chapters: allChapters.isEmpty ? [chapter] : allChapters,
-                currentChapterIndex: chIdx,
-                initialPageIndex: bookmark.lastPageIndex,
+                chapters: allChapters,
+                initialPageIndex: bookmark.resumePage(for: chapter.id, pageCount: pages.count),
                 initialPages: pages
             )
         } catch {
@@ -1999,7 +1994,7 @@ struct MangaDetailSheet: View {
         .presentationSizing(.page)
         .presentationBackground(Color.obsidian)
         .fullScreenCover(item: $launch) { launch in
-            ProMangaReaderView(comic: launch.comic, chapter: launch.chapter, initialPages: launch.initialPages)
+            launch.reader
         }
     }
 
@@ -2193,8 +2188,7 @@ struct MangaDetailSheet: View {
 
     private var primaryTitle: String {
         if let bm = bookmark, let chTitle = bm.lastChapterTitle, !chTitle.isEmpty {
-            let p = (bm.lastChapterID.flatMap { bm.savedPage(for: $0) } ?? bm.lastPageIndex) + 1
-            return "續讀 \(chTitle) (第 \(p) 頁)"
+            return "續讀 \(chTitle) (第 \(bm.lastPageNumber) 頁)"
         }
         if bookmark?.lastChapterID != nil { return "續讀" }
         return "開始閱讀"
@@ -2536,15 +2530,14 @@ struct MangaDetailSheet: View {
         openingChapterID = chapter.id
         defer { openingChapterID = nil }
         do {
-            let pages = try await MangaPageResolver.urls(for: displayItem, chapter: chapter)
-            let allChapters = chapters.isEmpty ? [chapter] : chapters
-            let chIdx = allChapters.firstIndex(where: { $0.id == chapter.id }) ?? 0
+            let comic = displayItem
+            let pages = try await MangaPageResolver.urls(for: comic, chapter: chapter)
+            guard comic.compositeID == displayItem.compositeID else { return }
             let savedPage = bookmark?.savedPage(for: chapter.id) ?? 0
             launch = MangaReaderLaunch(
-                comic: displayItem,
+                comic: comic,
                 chapter: chapter,
-                chapters: allChapters,
-                currentChapterIndex: chIdx,
+                chapters: chapters,
                 initialPageIndex: savedPage,
                 initialPages: pages
             )
