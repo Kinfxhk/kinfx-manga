@@ -1785,10 +1785,8 @@ struct ProMangaReaderView: View {
         }
 
         do {
-            await MangaAPIClient.shared.discover()
-            let remote = try await MangaAPIClient.shared.fetchPages(source: comic.source, chapterID: chapter.id)
+            let urls = try await MangaAPIClient.shared.fetchPages(source: comic.source, chapterID: chapter.id)
             if Task.isCancelled { return }
-            let urls = remote.compactMap(resolvePageURL)
             if urls.isEmpty {
                 errorMessage = "這一話沒有頁面"
                 pages = []
@@ -1845,22 +1843,6 @@ struct ProMangaReaderView: View {
             return URL(string: str + "\(sep)translate=1") ?? base
         }
         return base
-    }
-
-    private func resolvePageURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("file://") { return URL(string: trimmed) }
-        if trimmed.hasPrefix("/") && !trimmed.hasPrefix("/manga/") {
-            return URL(fileURLWithPath: trimmed)
-        }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return URL(string: trimmed)
-        }
-        if let resolved = MangaAPIClient.shared.fullURL(for: trimmed) {
-            return resolved
-        }
-        return URL(string: trimmed)
     }
 
     private func warmupAdjacent() {

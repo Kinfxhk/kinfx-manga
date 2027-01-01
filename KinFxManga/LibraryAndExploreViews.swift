@@ -200,8 +200,7 @@ enum MangaPageResolver {
         ), !local.isEmpty {
             return local
         }
-        let relative = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
-        let urls = relative.compactMap { MangaAPIClient.shared.fullURL(for: $0) }
+        let urls = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
         guard !urls.isEmpty else { throw MangaAPIError.emptyPages }
         return urls
     }

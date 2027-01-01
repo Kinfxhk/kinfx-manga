@@ -19,6 +19,12 @@ struct ReaderRegression {
                 precondition(start == count)
             }
         }
+        let server = URL(string: "https://example.org/proxy/?key=abc")!
+        let page = MangaURL.join(server, "/images/ch%2F1.jpg?src=a%26b")
+        precondition(page?.absoluteString == "https://example.org/proxy/images/ch%2F1.jpg?key=abc&src=a%26b")
+        let unescaped = MangaURL.join(server, "img?q=漫畫 100%")
+        precondition(unescaped?.query(percentEncoded: false) == "key=abc&q=漫畫 100%")
+        precondition(MangaURL.join(server, "  ") == nil)
         print("Reader regression checks passed")
     }
 }

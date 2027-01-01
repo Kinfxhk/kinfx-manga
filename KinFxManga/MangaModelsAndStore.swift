@@ -531,23 +531,21 @@ enum MangaURL {
 
     static func join(_ base: URL, _ path: String) -> URL? {
         let raw = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
         if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
             return URL(string: raw)
         }
         if raw.hasPrefix("file://") {
             return URL(string: raw)
         }
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let relative = URLComponents(string: "/" + raw.drop(while: { $0 == "/" })) else {
             return nil
         }
-        let pieces = raw.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        let pathPart = pieces.isEmpty ? "" : String(pieces[0])
-        let extraQuery = pieces.count > 1 ? String(pieces[1]) : nil
-        let basePath = components.path == "/" ? "" : components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let relative = pathPart.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let combined = [basePath, relative].filter { !$0.isEmpty }.joined(separator: "/")
-        components.path = "/" + combined
-        if let extraQuery, !extraQuery.isEmpty {
+        let basePath = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        components.percentEncodedPath = (basePath.isEmpty ? "" : "/" + basePath) + relative.percentEncodedPath
+        components.percentEncodedFragment = relative.percentEncodedFragment
+        if let extraQuery = relative.percentEncodedQuery, !extraQuery.isEmpty {
             if let existing = components.percentEncodedQuery, !existing.isEmpty {
                 components.percentEncodedQuery = existing + "&" + extraQuery
             } else {
@@ -1066,7 +1064,7 @@ final class MangaAPIClient: ObservableObject {
         return detail
     }
 
-    func fetchPages(source: String, chapterID: String) async throws -> [String] {
+    func fetchPages(source: String, chapterID: String) async throws -> [URL] {
         let base = try await requireBase()
         let data = try await MangaHTTP.get(
             base: base,
@@ -1080,7 +1078,10 @@ final class MangaAPIClient: ObservableObject {
         guard envelope.ok else {
             throw MangaAPIError.server(envelope.error ?? "攞唔到頁面")
         }
-        return envelope.pages
+        return try envelope.pages.map { path in
+            guard let url = MangaURL.join(base, path), !url.isFileURL else { throw MangaAPIError.badURL }
+            return url
+        }
     }
 
     @discardableResult
@@ -1824,12 +1825,8 @@ final class MangaDownloadManager: ObservableObject {
     }
 
     private func performDownload(item: MangaItem, chapter: MangaChapter, key: String, generation: UUID) async throws {
-        let relative = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
-        let pairs: [(Int, URL)] = relative.enumerated().compactMap { index, path in
-            guard let url = MangaAPIClient.shared.fullURL(for: path) else { return nil }
-            return (index, url)
-        }
-        guard !pairs.isEmpty else { throw MangaAPIError.emptyPages }
+        let pages = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
+        guard !pages.isEmpty else { throw MangaAPIError.emptyPages }
         let folder = Self.folderName(source: item.source, comicID: item.id, chapterID: chapter.id)
         let tempDir = MangaPaths.downloadsDirectory.appendingPathComponent(folder + ".partial", isDirectory: true)
         let fm = FileManager.default
@@ -1838,11 +1835,11 @@ final class MangaDownloadManager: ObservableObject {
         }
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
-        let jobsToRun = pairs.map { pair in
+        let jobsToRun = pages.enumerated().map { index, url in
             MangaPageJob(
-                index: pair.0,
-                remote: pair.1,
-                destination: tempDir.appendingPathComponent(String(format: "%04d.jpg", pair.0 + 1))
+                index: index,
+                remote: url,
+                destination: tempDir.appendingPathComponent(String(format: "%04d.jpg", index + 1))
             )
         }
         let saved = try await MangaHTTP.downloadAll(jobsToRun) { fraction in
@@ -1855,7 +1852,7 @@ final class MangaDownloadManager: ObservableObject {
         }
         try Task.checkCancellation()
         guard generations[key] == generation else { throw CancellationError() }
-        guard saved.count == pairs.count else {
+        guard saved.count == pages.count else {
             throw MangaAPIError.server("有頁面下載失敗")
         }
 
