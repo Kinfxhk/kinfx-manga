@@ -414,10 +414,11 @@ enum MangaLibrarySort: String, CaseIterable, Identifiable, Codable, Sendable {
 
 // MARK: - Catalog
 
+@MainActor
 enum MangaCatalog {
     /// Clean open-source edition: ships with ZERO built-in scraping sources.
     /// All sources are dynamically registered at runtime via Import/Export JSON or MCP.
-    nonisolated(unsafe) private static var _dynamicSources: [MangaSourceMeta] = []
+    private static var _dynamicSources: [MangaSourceMeta] = []
 
     static func updateDynamicSources(_ list: [MangaSourceMeta]) {
         _dynamicSources = list
@@ -842,10 +843,9 @@ enum MangaHTTP {
         return envelope.items
     }
 
-    static func searchAll(base: URL, query: String) async throws -> [MangaItem] {
+    static func searchAll(base: URL, sources: [String], query: String) async throws -> [MangaItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        let sources = MangaCatalog.sourceIDs
+        guard !trimmed.isEmpty, !sources.isEmpty else { return [] }
         let buckets: [(Int, [MangaItem], Bool)] = await withTaskGroup(of: (Int, [MangaItem], Bool).self) { group in
             for (index, source) in sources.enumerated() {
                 group.addTask {
@@ -1002,17 +1002,17 @@ final class MangaAPIClient: ObservableObject {
     }
 
     func discover(force: Bool) async {
-        if let discoverTask {
+        while let discoverTask {
             await discoverTask.value
-            if !force, isOnline { return }
+            if !force { return }
         }
         if !force, isOnline { return }
         let task = Task { @MainActor in
             await self.probeAll()
+            self.discoverTask = nil
         }
         discoverTask = task
         await task.value
-        discoverTask = nil
     }
 
     func fullURL(for relativePath: String?) -> URL? {
@@ -1029,6 +1029,7 @@ final class MangaAPIClient: ObservableObject {
     func fetchSources() async throws -> [MangaSourceMeta] {
         let base = try await requireBase()
         let data = try await MangaHTTP.get(base: base, path: "/manga/api/sources", query: [])
+        guard base == baseURL else { throw CancellationError() }
         let envelope = try MangaHTTP.decode(MangaSourcesEnvelope.self, from: data)
         guard envelope.ok else {
             throw MangaAPIError.server(envelope.error ?? "攞唔到圖源")
@@ -1115,7 +1116,9 @@ final class MangaAPIClient: ObservableObject {
 
     func searchAllSources(query: String) async throws -> [MangaItem] {
         let base = try await requireBase()
-        return try await MangaHTTP.searchAll(base: base, query: query)
+        if sources.isEmpty { try await fetchSources() }
+        guard base == baseURL else { throw CancellationError() }
+        return try await MangaHTTP.searchAll(base: base, sources: MangaCatalog.sourceIDs, query: query)
     }
 
     func setCustomServer(_ raw: String) async {
@@ -1143,6 +1146,10 @@ final class MangaAPIClient: ObservableObject {
             candidates.append(url)
         }
         if let winner = await MangaHTTP.firstHealthy(candidates) {
+            if baseURL != winner {
+                sources = []
+                MangaCatalog.updateDynamicSources([])
+            }
             baseURL = winner
             isOnline = true
             nodeLabel = MangaURL.nodeLabel(for: winner)

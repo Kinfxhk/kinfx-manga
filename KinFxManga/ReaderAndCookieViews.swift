@@ -113,7 +113,8 @@ final class MangaImageMemoryCache: @unchecked Sendable {
     }
 
     func store(_ image: UIImage, for url: URL) {
-        let cost = Int(image.size.width * image.size.height * 4)
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.size.height * 4)
         cache.setObject(image, forKey: url as NSURL, cost: max(1, cost))
     }
 
@@ -126,6 +127,9 @@ final class MangaImageMemoryCache: @unchecked Sendable {
                 return existing
             }
             let created = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                // Only the producer may remove its entry. A late waiter could remove a retry.
+                defer { self.lock.withLock { self.inFlight[url] = nil } }
+                if let cached = self.image(for: url) { return cached }
                 do {
                     let data: Data
                     if url.isFileURL {
@@ -141,7 +145,7 @@ final class MangaImageMemoryCache: @unchecked Sendable {
                     }
                     guard let img = UIImage(data: data) else { return nil }
                     let prepared = img.preparingForDisplay() ?? img
-                    MangaImageMemoryCache.shared.store(prepared, for: url)
+                    self.store(prepared, for: url)
                     return prepared
                 } catch {
                     return nil
@@ -150,11 +154,7 @@ final class MangaImageMemoryCache: @unchecked Sendable {
             inFlight[url] = created
             return created
         }
-        let result = await task.value
-        lock.withLock {
-            inFlight.removeValue(forKey: url)
-        }
-        guard let decoded = result else {
+        guard let decoded = await task.value else {
             throw URLError(.cannotDecodeContentData)
         }
         return decoded
@@ -241,10 +241,8 @@ struct ZoomableMangaPage: View {
         .onChange(of: url) { _, _ in
             resetZoom()
         }
-        .onChange(of: loadEnabled) { _, enabled in
-            if enabled, image == nil {
-                Task { await loadImage() }
-            }
+        .onDisappear {
+            pendingTap?.cancel()
         }
         .onChange(of: scale) { _, newValue in
             onScaleChange?(newValue)
@@ -520,7 +518,11 @@ struct ZoomableMangaPage: View {
     }
 
     private func loadImage() async {
+        guard !Task.isCancelled else { return }
         guard loadEnabled else {
+            image = nil
+            failed = false
+            loading = false
             return
         }
         guard let url else {
@@ -535,6 +537,7 @@ struct ZoomableMangaPage: View {
             loading = false
             return
         }
+        image = nil
         loading = true
         failed = false
         do {
@@ -1716,6 +1719,8 @@ struct ProMangaReaderView: View {
         pages = []
         pageIndex = 0
         singleScale = 1
+        spreadLeftScale = 1
+        spreadRightScale = 1
         dismissArmed = false
         dismissDrag = 0
         currentChapterIndex = index
@@ -1723,6 +1728,8 @@ struct ProMangaReaderView: View {
     }
 
     private func loadCurrentChapter() async {
+        guard !Task.isCancelled else { return }
+        let requestID = taskID
         guard let chapter = currentChapter else {
             errorMessage = "沒有可閱讀的章節"
             pages = []
@@ -1730,7 +1737,7 @@ struct ProMangaReaderView: View {
         }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled, requestID == taskID { isLoading = false } }
 
         if let local = downloadManager.localPageURLs(
             source: comic.source,
@@ -1748,7 +1755,7 @@ struct ProMangaReaderView: View {
 
         do {
             let urls = try await MangaAPIClient.shared.fetchPages(source: comic.source, chapterID: chapter.id)
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, requestID == taskID else { return }
             if urls.isEmpty {
                 errorMessage = "這一話沒有頁面"
                 pages = []
@@ -1756,7 +1763,7 @@ struct ProMangaReaderView: View {
             }
             apply(pages: urls, offline: false, chapter: chapter)
         } catch {
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, requestID == taskID else { return }
             errorMessage = error.localizedDescription
             pages = []
         }

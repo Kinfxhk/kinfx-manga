@@ -1,4 +1,4 @@
-// Run on macOS with swiftc KinFxManga/MangaModelsAndStore.swift Tests/ReaderRegression.swift -o build/ReaderRegression && build/ReaderRegression
+// Run on macOS with mkdir -p build && swiftc KinFxManga/MangaModelsAndStore.swift Tests/ReaderRegression.swift -o build/ReaderRegression && build/ReaderRegression
 import Foundation
 
 @main
