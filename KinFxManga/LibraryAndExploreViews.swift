@@ -2188,8 +2188,7 @@ struct MangaDetailSheet: View {
 
     private var primaryTitle: String {
         if let bm = bookmark, let chTitle = bm.lastChapterTitle, !chTitle.isEmpty {
-            let p = (bm.lastChapterID.flatMap { bm.savedPage(for: $0) } ?? bm.lastPageIndex) + 1
-            return "續讀 \(chTitle) (第 \(p) 頁)"
+            return "續讀 \(chTitle) (第 \(bm.lastPageNumber) 頁)"
         }
         if bookmark?.lastChapterID != nil { return "續讀" }
         return "開始閱讀"

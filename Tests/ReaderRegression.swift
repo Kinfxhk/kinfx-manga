@@ -31,6 +31,14 @@ struct ReaderRegression {
             MangaDownloadManager.storageKey(source: "site", comicID: "a%7Cb", chapterID: "c")
         ]
         precondition(Set(keys).count == keys.count)
+        let book = MangaItem(id: "1", source: "site", title: "Test", subtitle: nil, cover: "", tags: nil, language: nil)
+        let bookmark = BookmarkedManga(
+            item: book, categoryFolder: "A", addedAt: Date(), lastChapterID: "c",
+            lastPageIndex: .max, totalPages: 12, chapterProgress: ["b": -2, "c": .max]
+        )
+        let restored = try MangaJSON.decode(BookmarkedManga.self, from: MangaJSON.encode(bookmark))
+        precondition(restored.savedPage(for: "a") == nil && restored.savedPage(for: "b") == 0)
+        precondition(restored.lastPageNumber == 12 && restored.progressFraction == 1)
         print("Reader regression checks passed")
     }
 }

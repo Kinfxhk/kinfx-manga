@@ -351,16 +351,22 @@ struct BookmarkedManga: Codable, Identifiable, Hashable, Sendable {
     var id: String { item.compositeID }
 
     func savedPage(for chapterID: String) -> Int? {
-        if let p = chapterProgress?[chapterID] { return p }
-        if lastChapterID == chapterID { return lastPageIndex }
-        return nil
+        let isLast = lastChapterID == chapterID
+        guard let page = chapterProgress?[chapterID] ?? (isLast ? lastPageIndex : nil) else { return nil }
+        // Imported indexes must be safe to convert to one-based page numbers.
+        let limit = isLast && totalPages > 0 ? totalPages : Int.max
+        return min(max(page, 0), limit - 1)
+    }
+
+    var lastPageNumber: Int {
+        let page = lastChapterID.flatMap { savedPage(for: $0) } ?? lastPageIndex
+        return min(max(0, page), Int.max - 1) + 1
     }
 
     /// 0-based `lastPageIndex`. Fraction is 0 when the book has never been opened.
     var progressFraction: Double {
         guard totalPages > 0, (lastReadAt != nil || lastChapterID != nil || lastPageIndex > 0) else { return 0 }
-        let read = min(totalPages, max(0, lastPageIndex + 1))
-        return Double(read) / Double(totalPages)
+        return Double(min(totalPages, lastPageNumber)) / Double(totalPages)
     }
 }
 
@@ -1210,6 +1216,7 @@ final class MangaLibraryStore: ObservableObject {
     @Published private(set) var bookmarks: [BookmarkedManga] = []
     @Published private(set) var folders: [String] = MangaCatalog.defaultFolders
     @Published private(set) var lastError: String?
+    private var libraryRevision = 0
 
     private init() {
         load()
@@ -1401,10 +1408,8 @@ final class MangaLibraryStore: ObservableObject {
         let safeTotal = max(0, totalPages)
         let safeIndex = min(max(0, pageIndex), max(0, safeTotal - 1))
         if let index = bookmarks.firstIndex(where: { $0.item.compositeID == item.compositeID }) {
-            var merged = item
-            if merged.updatedAt == nil || merged.updatedAt?.isEmpty == true {
-                merged.updatedAt = bookmarks[index].item.updatedAt
-            }
+            // Offline reader entries only carry a title and local cover filename.
+            var merged = bookmarks[index].item
             let shortDt = (merged.updatedAt ?? "").count >= 10 ? String((merged.updatedAt ?? "").dropFirst(5)).replacingOccurrences(of: "-", with: "/") : ""
             merged.subtitle = shortDt.isEmpty ? "讀到 \(chapterTitle) (P.\(safeIndex + 1))" : "讀到 \(chapterTitle) (P.\(safeIndex + 1)) · \(shortDt)"
             bookmarks[index].item = merged
@@ -1553,6 +1558,7 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     private func persistBookmarks() {
+        libraryRevision += 1
         do {
             let data = try MangaJSON.encode(bookmarks)
             try MangaDisk.writeAtomic(data, to: MangaPaths.bookmarksFile)
@@ -1564,6 +1570,7 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     private func persistFolders() {
+        libraryRevision += 1
         do {
             let data = try MangaJSON.encode(folders)
             try MangaDisk.writeAtomic(data, to: MangaPaths.foldersFile)
@@ -1593,9 +1600,18 @@ final class MangaLibraryStore: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guard let body = try? MangaJSON.encode(SyncRequestPayload(folders: folders, bookmarks: bookmarks)) else { return }
         req.httpBody = body
+        await applyLibraryResponse(for: req)
+    }
+
+    @discardableResult
+    private func applyLibraryResponse(for req: URLRequest) async -> Int {
+        libraryRevision += 1
+        let revision = libraryRevision
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              revision == libraryRevision, !Task.isCancelled,
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let decoded = try? MangaJSON.decode(ServerLibraryPayload.self, from: data) else { return }
+              let decoded = try? MangaJSON.decode(ServerLibraryPayload.self, from: data),
+              decoded.ok != false else { return 0 }
         if let srvFolders = decoded.folders, !srvFolders.isEmpty {
             folders = normalizeFolders(srvFolders)
             if let fData = try? MangaJSON.encode(folders) {
@@ -1608,6 +1624,7 @@ final class MangaLibraryStore: ObservableObject {
                 try? MangaDisk.writeAtomic(bData, to: MangaPaths.bookmarksFile)
             }
         }
+        return decoded.refreshed ?? 0
     }
 
     func autoOrganizeViaServer() async {
@@ -1617,18 +1634,7 @@ final class MangaLibraryStore: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["auto_classify": true])
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let decoded = try? MangaJSON.decode(ServerLibraryPayload.self, from: data) else { return }
-        if let srvFolders = decoded.folders, !srvFolders.isEmpty {
-            folders = normalizeFolders(srvFolders)
-        }
-        if let srvBookmarks = decoded.bookmarks {
-            bookmarks = srvBookmarks
-            if let bData = try? MangaJSON.encode(bookmarks) {
-                try? MangaDisk.writeAtomic(bData, to: MangaPaths.bookmarksFile)
-            }
-        }
+        await applyLibraryResponse(for: req)
     }
 
     @discardableResult
@@ -1645,19 +1651,7 @@ final class MangaLibraryStore: ObservableObject {
             "limit": limit
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let decoded = try? MangaJSON.decode(ServerLibraryPayload.self, from: data) else { return 0 }
-        if let srvFolders = decoded.folders, !srvFolders.isEmpty {
-            folders = normalizeFolders(srvFolders)
-        }
-        if let srvBookmarks = decoded.bookmarks {
-            bookmarks = srvBookmarks
-            if let bData = try? MangaJSON.encode(bookmarks) {
-                try? MangaDisk.writeAtomic(bData, to: MangaPaths.bookmarksFile)
-            }
-        }
-        return decoded.refreshed ?? 0
+        return await applyLibraryResponse(for: req)
     }
 
     // MARK: - Portable Backup Bundle Import / Export (.json)
