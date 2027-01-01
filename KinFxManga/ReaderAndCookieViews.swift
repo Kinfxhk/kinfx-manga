@@ -46,44 +46,6 @@ enum MangaReadingMode: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-// MARK: - Offline paths
-// Folder layout matches MangaDownloadManager: Documents/MangaDownloads/<source>_<comicID>_<chapterID>/
-
-@MainActor
-enum MangaOfflinePaths {
-    static func folder(source: String, comicID: String, chapterID: String) -> URL {
-        MangaPaths.downloadsDirectory.appendingPathComponent(
-            MangaDownloadManager.folderName(source: source, comicID: comicID, chapterID: chapterID),
-            isDirectory: true
-        )
-    }
-
-    static func pageURLs(for item: DownloadedChapter) -> [URL] {
-        let directory = folder(source: item.source, comicID: item.comicID, chapterID: item.chapterID)
-        let named = item.pageFileNames.map { resolve(name: $0, in: directory) }
-        let existing = named.filter { FileManager.default.fileExists(atPath: $0.path) }
-        if !existing.isEmpty { return existing }
-        return scannedImages(in: directory) ?? named
-    }
-
-    private static func resolve(name: String, in directory: URL) -> URL {
-        if name.hasPrefix("file://"), let url = URL(string: name) { return url }
-        if name.hasPrefix("/") { return URL(fileURLWithPath: name) }
-        return directory.appendingPathComponent(name)
-    }
-
-    private static func scannedImages(in directory: URL) -> [URL]? {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return nil }
-        let images = urls.filter {
-            ["jpg", "jpeg", "png", "webp", "gif", "avif"].contains($0.pathExtension.lowercased())
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        return images.isEmpty ? nil : images
-    }
-}
-
 // MARK: - Webtoon layout settings
 // Persistent keys: kinfx.manga.webtoonSizingMode, kinfx.manga.webtoonWidthRatio,
 // kinfx.manga.webtoonPageGap, kinfx.manga.readerDim
@@ -2033,11 +1995,6 @@ struct MangaDownloadsZoneView: View {
                     language: nil
                 ),
                 chapter: MangaChapter(id: route.download.chapterID, title: route.download.chapterTitle),
-                initialPages: manager.localPageURLs(
-                    source: route.download.source,
-                    comicID: route.download.comicID,
-                    chapterID: route.download.chapterID
-                ) ?? MangaOfflinePaths.pageURLs(for: route.download),
                 initialPageIndex: 0
             )
         }
@@ -2136,13 +2093,8 @@ struct MangaDownloadsZoneView: View {
             return first
         }
         guard let raw = item.coverPath, !raw.isEmpty else { return nil }
-        if raw.hasPrefix("file://") { return URL(string: raw) }
-        if raw.hasPrefix("/") { return URL(fileURLWithPath: raw) }
-        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return URL(string: raw) }
-        let nested = MangaOfflinePaths.folder(source: item.source, comicID: item.comicID, chapterID: item.chapterID)
-            .appendingPathComponent(raw)
-        if FileManager.default.fileExists(atPath: nested.path) { return nested }
-        return MangaAPIClient.shared.fullURL(for: raw)
+        guard raw.hasPrefix("http://") || raw.hasPrefix("https://") else { return nil }
+        return URL(string: raw)
     }
 }
 

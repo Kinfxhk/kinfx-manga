@@ -25,6 +25,12 @@ struct ReaderRegression {
         let unescaped = MangaURL.join(server, "img?q=漫畫 100%")
         precondition(unescaped?.query(percentEncoded: false) == "key=abc&q=漫畫 100%")
         precondition(MangaURL.join(server, "  ") == nil)
+        let keys = [
+            MangaDownloadManager.storageKey(source: "site", comicID: "a|b", chapterID: "c"),
+            MangaDownloadManager.storageKey(source: "site", comicID: "a", chapterID: "b|c"),
+            MangaDownloadManager.storageKey(source: "site", comicID: "a%7Cb", chapterID: "c")
+        ]
+        precondition(Set(keys).count == keys.count)
         print("Reader regression checks passed")
     }
 }

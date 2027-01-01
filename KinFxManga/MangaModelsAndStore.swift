@@ -1731,6 +1731,7 @@ final class MangaDownloadManager: ObservableObject {
 
     private var jobs: [String: Task<Void, Never>] = [:]
     private var generations: [String: UUID] = [:]
+    private var directories: [String: URL] = [:]
 
     private init() {
         reloadFromDisk()
@@ -1738,11 +1739,9 @@ final class MangaDownloadManager: ObservableObject {
     }
 
     static func storageKey(source: String, comicID: String, chapterID: String) -> String {
-        "\(source)|\(comicID)|\(chapterID)"
-    }
-
-    static func folderName(source: String, comicID: String, chapterID: String) -> String {
-        "\(token(source))_\(token(comicID))_\(token(chapterID))"
+        [source, comicID, chapterID].map {
+            $0.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "|", with: "%7C")
+        }.joined(separator: "|")
     }
 
     func isDownloaded(source: String, comicID: String, chapterID: String) -> Bool {
@@ -1765,18 +1764,28 @@ final class MangaDownloadManager: ObservableObject {
     /// File URLs for a fully downloaded chapter. Nil means the reader must use the network.
     func localPageURLs(source: String, comicID: String, chapterID: String) -> [URL]? {
         guard let record = chapter(source: source, comicID: comicID, chapterID: chapterID),
+              let folder = directories[record.id],
               !record.pageFileNames.isEmpty
         else { return nil }
-        let folder = directory(for: record)
-        let urls = record.pageFileNames.map { folder.appendingPathComponent($0) }
-        guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { return nil }
+        var urls: [URL] = []
+        for name in record.pageFileNames {
+            guard let url = localFile(name, in: folder) else { return nil }
+            urls.append(url)
+        }
         return urls
     }
 
     func localCoverURL(for record: DownloadedChapter) -> URL? {
-        guard let coverPath = record.coverPath, !coverPath.isEmpty else { return nil }
-        let url = directory(for: record).appendingPathComponent(coverPath)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard let coverPath = record.coverPath, let folder = directories[record.id] else { return nil }
+        return localFile(coverPath, in: folder)
+    }
+
+    private func localFile(_ name: String, in folder: URL) -> URL? {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return nil }
+        let url = folder.appendingPathComponent(name)
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true else { return nil }
+        return url
     }
 
     func download(item: MangaItem, chapter: MangaChapter) {
@@ -1804,18 +1813,15 @@ final class MangaDownloadManager: ObservableObject {
         jobs[key] = nil
         generations[key] = nil
         activeDownloads[key] = nil
-        try? FileManager.default.removeItem(at: partialDirectory(for: key))
     }
 
     func delete(source: String, comicID: String, chapterID: String) {
         cancel(source: source, comicID: comicID, chapterID: chapterID)
         let key = Self.storageKey(source: source, comicID: comicID, chapterID: chapterID)
         downloadErrors[key] = nil
-        let folder = MangaPaths.downloadsDirectory.appendingPathComponent(
-            Self.folderName(source: source, comicID: comicID, chapterID: chapterID),
-            isDirectory: true
-        )
-        try? FileManager.default.removeItem(at: folder)
+        if let folder = directories.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: folder)
+        }
         downloads.removeAll { $0.id == key }
         persistIndex()
     }
@@ -1826,14 +1832,12 @@ final class MangaDownloadManager: ObservableObject {
 
     private func performDownload(item: MangaItem, chapter: MangaChapter, key: String, generation: UUID) async throws {
         let pages = try await MangaAPIClient.shared.fetchPages(source: item.source, chapterID: chapter.id)
+        try Task.checkCancellation()
         guard !pages.isEmpty else { throw MangaAPIError.emptyPages }
-        let folder = Self.folderName(source: item.source, comicID: item.id, chapterID: chapter.id)
-        let tempDir = MangaPaths.downloadsDirectory.appendingPathComponent(folder + ".partial", isDirectory: true)
+        let tempDir = MangaPaths.downloadsDirectory.appendingPathComponent(generation.uuidString + ".partial", isDirectory: true)
         let fm = FileManager.default
-        if fm.fileExists(atPath: tempDir.path) {
-            try fm.removeItem(at: tempDir)
-        }
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
 
         let jobsToRun = pages.enumerated().map { index, url in
             MangaPageJob(
@@ -1868,12 +1872,8 @@ final class MangaDownloadManager: ObservableObject {
             }
         }
 
-        let finalDir = MangaPaths.downloadsDirectory.appendingPathComponent(folder, isDirectory: true)
-        if fm.fileExists(atPath: finalDir.path) {
-            try fm.removeItem(at: finalDir)
-        }
-        try fm.moveItem(at: tempDir, to: finalDir)
-
+        try Task.checkCancellation()
+        guard generations[key] == generation else { throw CancellationError() }
         let record = DownloadedChapter(
             id: key,
             comicID: item.id,
@@ -1887,8 +1887,14 @@ final class MangaDownloadManager: ObservableObject {
             totalBytes: saved.reduce(0) { $0 + $1.bytes }
         )
         let manifest = try MangaJSON.encode(record)
-        try MangaDisk.writeAtomic(manifest, to: finalDir.appendingPathComponent("manifest.json"))
-        guard generations[key] == generation else { return }
+        try MangaDisk.writeAtomic(manifest, to: tempDir.appendingPathComponent("manifest.json"))
+        let finalDir = directories[key] ?? MangaPaths.downloadsDirectory.appendingPathComponent(generation.uuidString, isDirectory: true)
+        if fm.fileExists(atPath: finalDir.path) {
+            _ = try fm.replaceItemAt(finalDir, withItemAt: tempDir)
+        } else {
+            try fm.moveItem(at: tempDir, to: finalDir)
+        }
+        directories[key] = finalDir
         if let index = downloads.firstIndex(where: { $0.id == key }) {
             downloads[index] = record
         } else {
@@ -1903,9 +1909,6 @@ final class MangaDownloadManager: ObservableObject {
     }
 
     private func finishJob(key: String, generation: UUID, error: String?) {
-        if generations[key] == generation || generations[key] == nil {
-            try? FileManager.default.removeItem(at: partialDirectory(for: key))
-        }
         guard generations[key] == generation else { return }
         jobs[key] = nil
         generations[key] = nil
@@ -1914,24 +1917,6 @@ final class MangaDownloadManager: ObservableObject {
             downloadErrors[key] = error
             lastError = error
         }
-    }
-
-    private func partialDirectory(for key: String) -> URL {
-        let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
-        let source = parts.count > 0 ? parts[0] : "x"
-        let comicID = parts.count > 1 ? parts[1] : "x"
-        let chapterID = parts.count > 2 ? parts[2] : "x"
-        return MangaPaths.downloadsDirectory.appendingPathComponent(
-            Self.folderName(source: source, comicID: comicID, chapterID: chapterID) + ".partial",
-            isDirectory: true
-        )
-    }
-
-    private func directory(for record: DownloadedChapter) -> URL {
-        MangaPaths.downloadsDirectory.appendingPathComponent(
-            Self.folderName(source: record.source, comicID: record.comicID, chapterID: record.chapterID),
-            isDirectory: true
-        )
     }
 
     private func reloadFromDisk() {
@@ -1945,17 +1930,22 @@ final class MangaDownloadManager: ObservableObject {
             downloads = []
             return
         }
-        var found: [DownloadedChapter] = []
+        var found: [String: DownloadedChapter] = [:]
         for url in urls {
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir, !url.lastPathComponent.hasSuffix(".partial") else { continue }
+            guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  info.isDirectory == true, info.isSymbolicLink != true,
+                  !url.lastPathComponent.hasSuffix(".partial") else { continue }
             let manifest = url.appendingPathComponent("manifest.json")
             guard let data = MangaDisk.read(manifest),
-                  let record = try? MangaJSON.decode(DownloadedChapter.self, from: data)
+                  var record = try? MangaJSON.decode(DownloadedChapter.self, from: data)
             else { continue }
-            found.append(record)
+            // Use the manifest's actual parent, including for pre-UUID download folders.
+            record.id = Self.storageKey(source: record.source, comicID: record.comicID, chapterID: record.chapterID)
+            if let existing = found[record.id], existing.downloadedAt >= record.downloadedAt { continue }
+            directories[record.id] = url
+            found[record.id] = record
         }
-        downloads = found.sorted { $0.downloadedAt > $1.downloadedAt }
+        downloads = found.values.sorted { $0.downloadedAt > $1.downloadedAt }
         persistIndex()
     }
 
@@ -1978,12 +1968,5 @@ final class MangaDownloadManager: ObservableObject {
         } catch {
             lastError = "離線清單儲存失敗"
         }
-    }
-
-    private static func token(_ raw: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let mapped = String(raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
-        let trimmed = mapped.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-        return trimmed.isEmpty ? "x" : trimmed
     }
 }
