@@ -358,6 +358,12 @@ struct BookmarkedManga: Codable, Identifiable, Hashable, Sendable {
         return min(max(page, 0), limit - 1)
     }
 
+    // Only Continue Reading can associate unchaptered imports with the first chapter.
+    func resumePage(for chapterID: String, pageCount: Int) -> Int {
+        let index = savedPage(for: chapterID) ?? (lastChapterID == nil ? lastPageIndex : 0)
+        return min(max(0, index), max(1, pageCount) - 1)
+    }
+
     var lastPageNumber: Int {
         let page = lastChapterID.flatMap { savedPage(for: $0) } ?? lastPageIndex
         return min(max(0, page), Int.max - 1) + 1
@@ -623,14 +629,6 @@ enum MangaPaths {
 
     static var libraryDirectory: URL {
         documentsDirectory.appendingPathComponent("MangaLibrary", isDirectory: true)
-    }
-
-    static var bookmarksFile: URL {
-        libraryDirectory.appendingPathComponent("bookmarks.json")
-    }
-
-    static var foldersFile: URL {
-        libraryDirectory.appendingPathComponent("folders.json")
     }
 
     static var downloadsDirectory: URL {
@@ -986,9 +984,15 @@ final class MangaAPIClient: ObservableObject {
     @Published private(set) var lastError: String?
 
     private var discoverTask: Task<Void, Never>?
+    private let findServer: @MainActor ([URL]) async -> URL?
 
-    private init() {
+    private convenience init() {
+        self.init { await MangaHTTP.firstHealthy($0) }
         Task { await self.discover() }
+    }
+
+    init(findServer: @escaping @MainActor ([URL]) async -> URL?) {
+        self.findServer = findServer
     }
 
     var statusBadge: String {
@@ -1002,11 +1006,14 @@ final class MangaAPIClient: ObservableObject {
     }
 
     func discover(force: Bool) async {
+        // If a shared probe fails, all of its waiters can join one retry.
+        var waitedForProbe = false
         while let discoverTask {
             await discoverTask.value
-            if !force { return }
+            if !force, waitedForProbe { return }
+            waitedForProbe = true
         }
-        if !force, isOnline { return }
+        if !force, isOnline || Task.isCancelled { return }
         let task = Task { @MainActor in
             await self.probeAll()
             self.discoverTask = nil
@@ -1145,7 +1152,7 @@ final class MangaAPIClient: ObservableObject {
         for url in Self.builtInServers where !candidates.contains(where: { $0.absoluteString == url.absoluteString }) {
             candidates.append(url)
         }
-        if let winner = await MangaHTTP.firstHealthy(candidates) {
+        if let winner = await findServer(candidates) {
             if baseURL != winner {
                 sources = []
                 MangaCatalog.updateDynamicSources([])
@@ -1218,14 +1225,37 @@ final class MangaSearchHistoryStore: ObservableObject {
 
 @MainActor
 final class MangaLibraryStore: ObservableObject {
-    static let shared = MangaLibraryStore()
+    static let shared = MangaLibraryStore(directory: MangaPaths.libraryDirectory, api: .shared)
 
     @Published private(set) var bookmarks: [BookmarkedManga] = []
     @Published private(set) var folders: [String] = MangaCatalog.defaultFolders
     @Published private(set) var lastError: String?
-    private var libraryRevision = 0
+    // A write to a previous server cannot authorize a read from a new one.
+    private struct LibraryRevision: Equatable {
+        let number: Int
+        let server: URL
+    }
 
-    private init() {
+    private var revisionNumber = 0
+    private var libraryRevision: LibraryRevision {
+        LibraryRevision(number: revisionNumber, server: api.baseURL)
+    }
+    private var pendingSync: (revision: LibraryRevision, task: Task<Bool, Never>)?
+    private let api: MangaAPIClient
+    private let send: @MainActor (URLRequest) async throws -> (Data, URLResponse)
+    private let bookmarksFile: URL
+    private let foldersFile: URL
+
+    init(
+        directory: URL,
+        api: MangaAPIClient,
+        send: @escaping @MainActor (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    ) {
+        self.api = api
+        self.send = send
+        bookmarksFile = directory.appendingPathComponent("bookmarks.json")
+        foldersFile = directory.appendingPathComponent("folders.json")
+        MangaPaths.ensure(directory)
         load()
     }
 
@@ -1514,15 +1544,14 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     private func load() {
-        MangaPaths.ensure(MangaPaths.libraryDirectory)
-        if let data = MangaDisk.read(MangaPaths.foldersFile),
+        if let data = MangaDisk.read(foldersFile),
            let stored = try? MangaJSON.decode([String].self, from: data) {
             folders = normalizeFolders(stored)
         } else {
             folders = MangaCatalog.defaultFolders
             persistFolders()
         }
-        if let data = MangaDisk.read(MangaPaths.bookmarksFile),
+        if let data = MangaDisk.read(bookmarksFile),
            let stored = try? MangaJSON.decode([BookmarkedManga].self, from: data) {
             bookmarks = stored
         } else {
@@ -1565,10 +1594,10 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     private func persistBookmarks() {
-        libraryRevision += 1
+        revisionNumber += 1
         do {
             let data = try MangaJSON.encode(bookmarks)
-            try MangaDisk.writeAtomic(data, to: MangaPaths.bookmarksFile)
+            try MangaDisk.writeAtomic(data, to: bookmarksFile)
             lastError = nil
         } catch {
             lastError = "書架儲存失敗"
@@ -1577,10 +1606,10 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     private func persistFolders() {
-        libraryRevision += 1
+        revisionNumber += 1
         do {
             let data = try MangaJSON.encode(folders)
-            try MangaDisk.writeAtomic(data, to: MangaPaths.foldersFile)
+            try MangaDisk.writeAtomic(data, to: foldersFile)
         } catch {
             lastError = "分類儲存失敗"
         }
@@ -1600,55 +1629,71 @@ final class MangaLibraryStore: ObservableObject {
     }
 
     func syncWithServer() async {
-        await MangaAPIClient.shared.discover()
-        guard let url = MangaAPIClient.shared.fullURL(for: "/manga/api/library/sync") else { return }
+        _ = await syncSnapshot()
+    }
+
+    // Only a successful sync of the current snapshot authorizes a server-side
+    // refresh or organize. Share the in-flight write when the shelf is unchanged.
+    private func syncSnapshot() async -> LibraryRevision? {
+        await api.discover()
+        guard !Task.isCancelled else { return nil }
+        if let pendingSync, pendingSync.revision == libraryRevision {
+            return await pendingSync.task.value ? pendingSync.revision : nil
+        }
+        guard let url = api.fullURL(for: "/manga/api/library/sync") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let body = try? MangaJSON.encode(SyncRequestPayload(folders: folders, bookmarks: bookmarks)) else { return }
+        guard let body = try? MangaJSON.encode(SyncRequestPayload(folders: folders, bookmarks: bookmarks)) else { return nil }
         req.httpBody = body
-        await applyLibraryResponse(for: req)
+        revisionNumber += 1
+        let revision = libraryRevision
+        let task = Task { @MainActor in
+            await self.applyLibraryResponse(for: req, revision: revision) != nil
+        }
+        pendingSync = (revision, task)
+        let success = await task.value
+        if pendingSync?.revision == revision { pendingSync = nil }
+        return success ? revision : nil
     }
 
-    @discardableResult
-    private func applyLibraryResponse(for req: URLRequest) async -> Int {
-        libraryRevision += 1
-        let revision = libraryRevision
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+    private func applyLibraryResponse(for req: URLRequest, revision: LibraryRevision) async -> Int? {
+        guard revision == libraryRevision, !Task.isCancelled,
+              let (data, resp) = try? await send(req),
               revision == libraryRevision, !Task.isCancelled,
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let decoded = try? MangaJSON.decode(ServerLibraryPayload.self, from: data),
-              decoded.ok != false else { return 0 }
+              decoded.ok != false else { return nil }
         if let srvFolders = decoded.folders, !srvFolders.isEmpty {
             folders = normalizeFolders(srvFolders)
             if let fData = try? MangaJSON.encode(folders) {
-                try? MangaDisk.writeAtomic(fData, to: MangaPaths.foldersFile)
+                try? MangaDisk.writeAtomic(fData, to: foldersFile)
             }
         }
         if let srvBookmarks = decoded.bookmarks {
             bookmarks = srvBookmarks
             if let bData = try? MangaJSON.encode(bookmarks) {
-                try? MangaDisk.writeAtomic(bData, to: MangaPaths.bookmarksFile)
+                try? MangaDisk.writeAtomic(bData, to: bookmarksFile)
             }
         }
         return decoded.refreshed ?? 0
     }
 
     func autoOrganizeViaServer() async {
-        await MangaAPIClient.shared.discover()
-        guard let url = MangaAPIClient.shared.fullURL(for: "/manga/api/library/organize") else { return }
+        guard let synced = await syncSnapshot(), synced == libraryRevision,
+              let url = api.fullURL(for: "/manga/api/library/organize") else { return }
         var req = URLRequest(url: url, timeoutInterval: 12)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["auto_classify": true])
-        await applyLibraryResponse(for: req)
+        revisionNumber += 1
+        _ = await applyLibraryResponse(for: req, revision: libraryRevision)
     }
 
     @discardableResult
     func refreshLiveUpdates(folder: String? = nil, hall: String = "all", limit: Int = 48) async -> Int {
-        await syncWithServer()
-        await MangaAPIClient.shared.discover()
-        guard let url = MangaAPIClient.shared.fullURL(for: "/manga/api/library/refresh-updates") else { return 0 }
+        guard let synced = await syncSnapshot(), synced == libraryRevision,
+              let url = api.fullURL(for: "/manga/api/library/refresh-updates") else { return 0 }
         var req = URLRequest(url: url, timeoutInterval: 45)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1658,7 +1703,8 @@ final class MangaLibraryStore: ObservableObject {
             "limit": limit
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        return await applyLibraryResponse(for: req)
+        revisionNumber += 1
+        return await applyLibraryResponse(for: req, revision: libraryRevision) ?? 0
     }
 
     // MARK: - Portable Backup Bundle Import / Export (.json)

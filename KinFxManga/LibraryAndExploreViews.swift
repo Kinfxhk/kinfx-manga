@@ -1042,7 +1042,7 @@ struct MangaBookshelfView: View {
                 comic: bookmark.item,
                 chapter: chapter,
                 chapters: allChapters,
-                initialPageIndex: bookmark.savedPage(for: chapter.id) ?? 0,
+                initialPageIndex: bookmark.resumePage(for: chapter.id, pageCount: pages.count),
                 initialPages: pages
             )
         } catch {
